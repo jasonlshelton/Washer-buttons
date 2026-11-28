@@ -1,0 +1,255 @@
+# =============================================================================
+# washer_buttons.yaml - Home Assistant package for the washer claim-button box
+#   Version: 1.0
+#
+# Drop this file in config/packages/ and enable packages in configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# What it provides:
+#   - binary_sensor.washer_running  (from a power-monitoring plug on the washer)
+#   - input_boolean.washer_claim_person_1 .. person_5  (one per button)
+#   - automation "Washer done": notify only the people who claimed the load
+#   - automation "Washer forgot to start": nag after 5 min, clear claims after 10
+#   - script.washer_notify_person_N: how each person wants to be told
+#
+# Rename person_1..person_5 to suit your household. The automations find every
+# input_boolean.washer_claim_* automatically and call script.washer_notify_<suffix>,
+# so the claim helper and the notify script just need matching suffixes.
+# Each claim helper must also match a button in the ESPHome config.
+#
+# Replace the example notify targets (phones, Alexa devices, light) with yours.
+# =============================================================================
+
+# --- Washer running: power above 5 W for 1 min = on; below for 5 min = off --------
+# Tune the threshold and delays from a History graph of a real load. Many washers
+# pause mid-cycle (soak, rebalance), which is what the 5 min delay_off rides out.
+template:
+  - binary_sensor:
+      - name: Washer running
+        unique_id: washer_running
+        device_class: running
+        state: "{{ states('sensor.washer_power') | float(0) > 5 }}"
+        delay_on: "00:01:00"
+        delay_off: "00:05:00"
+
+# --- One claim per person (toggled by that person's button) ------------------------
+input_boolean:
+  washer_claim_person_1:
+    name: Washer - Person 1
+    icon: mdi:washing-machine
+  washer_claim_person_2:
+    name: Washer - Person 2
+    icon: mdi:washing-machine
+  washer_claim_person_3:
+    name: Washer - Person 3
+    icon: mdi:washing-machine
+  washer_claim_person_4:
+    name: Washer - Person 4
+    icon: mdi:washing-machine
+  washer_claim_person_5:
+    name: Washer - Person 5
+    icon: mdi:washing-machine
+
+automation:
+  # --- Washer done: tell whoever claimed it, then clear all claims ------------------
+  - id: washer_done
+    alias: Washer done
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.washer_running
+        from: "on"
+        to: "off"
+    conditions:
+      - condition: template
+        value_template: >
+          {{ states.input_boolean
+             | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+             | selectattr('state', 'eq', 'on') | list | count > 0 }}
+    actions:
+      # Each person's script decides how (and with what words) they're told.
+      # script.turn_on starts each one without waiting, so a slow one (e.g. a
+      # light flash) doesn't delay everyone else.
+      - repeat:
+          for_each: >
+            {{ states.input_boolean
+               | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+               | selectattr('state', 'eq', 'on')
+               | map(attribute='object_id')
+               | map('replace', 'washer_claim_', '') | list }}
+          sequence:
+            - action: script.turn_on
+              target:
+                entity_id: "script.washer_notify_{{ repeat.item }}"
+              continue_on_error: true
+      - action: input_boolean.turn_off
+        target:
+          entity_id: >
+            {{ states.input_boolean
+               | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+               | map(attribute='entity_id') | list }}
+
+  # --- Forgot to start: someone claimed but the washer never drew power ------------
+  - id: washer_forgot
+    alias: Washer forgot to start
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_boolean.washer_claim_person_1
+          - input_boolean.washer_claim_person_2
+          - input_boolean.washer_claim_person_3
+          - input_boolean.washer_claim_person_4
+          - input_boolean.washer_claim_person_5
+        to: "on"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.washer_running
+        state: "off"
+    actions:
+      - wait_template: "{{ states('sensor.washer_power') | float(0) > 5 }}"
+        timeout: "00:05:00"
+        continue_on_timeout: true
+      - if:
+          - condition: template
+            value_template: "{{ not wait.completed }}"
+        then:
+          - repeat:
+              for_each: >
+                {{ states.input_boolean
+                   | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+                   | selectattr('state', 'eq', 'on')
+                   | map(attribute='object_id')
+                   | map('replace', 'washer_claim_', '') | list }}
+              sequence:
+                - action: script.turn_on
+                  target:
+                    entity_id: "script.washer_notify_{{ repeat.item }}"
+                  data:
+                    variables:
+                      message: "You claimed the washer but didn't start it."
+                  continue_on_error: true
+          - wait_template: "{{ states('sensor.washer_power') | float(0) > 5 }}"
+            timeout: "00:05:00"
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: "{{ not wait.completed }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: >
+                    {{ states.input_boolean
+                       | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+                       | map(attribute='entity_id') | list }}
+
+# --- Per-person notify scripts ------------------------------------------------------
+# Each takes an optional `message`. When it's empty (the normal "done" case) the
+# script uses its own default wording, so everyone can get their own message.
+script:
+  # Example: phone notification only (HA companion app)
+  washer_notify_person_1:
+    alias: Washer notify - Person 1
+    mode: queued
+    fields:
+      message:
+        description: Message text (optional)
+    sequence:
+      - action: notify.mobile_app_person_1_phone  # <- your phone's notify service
+        data:
+          title: Laundry
+          message: "{{ message | default('The washer is done.', true) }}"
+
+  # Example: flash a color bulb purple for ~10 s, then put it back how it was
+  washer_notify_person_2:
+    alias: Washer notify - Person 2
+    mode: queued
+    fields:
+      message:
+        description: Ignored; this person gets a light flash
+    sequence:
+      - action: scene.create
+        data:
+          scene_id: washer_light_before_flash
+          snapshot_entities:
+            - light.notification_light  # <- any color-capable light
+      - repeat:
+          count: 5
+          sequence:
+            - action: light.turn_on
+              target:
+                entity_id: light.notification_light
+              data:
+                hs_color: [280, 100]  # purple; hue 0-360
+                brightness: 255
+            - delay: "00:00:01"
+            - action: light.turn_off
+              target:
+                entity_id: light.notification_light
+            - delay: "00:00:01"
+      - action: scene.turn_on
+        target:
+          entity_id: scene.washer_light_before_flash
+
+  # Example: high-priority phone push plus an Alexa announcement
+  washer_notify_person_3:
+    alias: Washer notify - Person 3
+    mode: queued
+    fields:
+      message:
+        description: Message text (optional)
+    sequence:
+      - action: notify.mobile_app_person_3_phone  # <- your phone's notify service
+        continue_on_error: true
+        data:
+          title: Laundry
+          message: "{{ message | default('The washer is done.', true) }}"
+          data:
+            ttl: 0           # Android: deliver immediately even in Doze
+            priority: high
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: notify.person_3_echo_announce  # <- Alexa Devices announce entity
+        data:
+          message: "{{ message | default('Person 3, the washer is done.', true) }}"
+
+  # Example: Alexa announcement first, then phone
+  washer_notify_person_4:
+    alias: Washer notify - Person 4
+    mode: queued
+    fields:
+      message:
+        description: Message text (optional)
+    sequence:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: notify.person_4_echo_announce
+        data:
+          message: "{{ message | default('Person 4, the washer is done.', true) }}"
+      - action: notify.mobile_app_person_4_phone
+        continue_on_error: true
+        data:
+          title: Washer
+          message: "{{ message | default('The washer is done.', true) }}"
+
+  washer_notify_person_5:
+    alias: Washer notify - Person 5
+    mode: queued
+    fields:
+      message:
+        description: Message text (optional)
+    sequence:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: notify.person_5_echo_announce
+        data:
+          message: "{{ message | default('Person 5, the washer is done.', true) }}"
+      - action: notify.mobile_app_person_5_phone
+        continue_on_error: true
+        data:
+          title: Washer
+          message: "{{ message | default('The washer is done.', true) }}"

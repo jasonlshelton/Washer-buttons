@@ -25,12 +25,31 @@ A five-button box next to the washer that tells [Home Assistant](https://www.hom
 
 Wiring diagram and pin map: *coming soon*.
 
-## Repo layout (planned)
+## Home Assistant setup
+
+Everything on the HA side is one package: [`homeassistant/packages/washer_buttons.yaml`](homeassistant/packages/washer_buttons.yaml).
+
+1. Put a power-monitoring smart plug on the washer and name its power entity `sensor.washer_power` (or edit the package to match yours).
+2. Enable packages in `configuration.yaml` if you haven't already:
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+3. Copy `washer_buttons.yaml` into `config/packages/`.
+4. Edit the five `washer_notify_person_N` scripts at the bottom: point them at your phones' `notify.mobile_app_*` services, your Alexa announce entities, or a light. They're examples of the different styles: phone only, a light that flashes a color, phone plus Alexa, and so on.
+5. Rename `person_1` to `person_5` to suit your household if you like. The automations find every `input_boolean.washer_claim_*` on their own and call the `script.washer_notify_*` with the same suffix, so just keep each helper and its script's suffix matched. The trigger list in **Washer forgot to start** and the ESPHome config need the new names too.
+6. Restart Home Assistant (packages aren't reloaded by the YAML reload buttons).
+
+Tune the "running" detection from a History graph of a real load: the package treats more than 5 W for 1 minute as started, and under 5 W for 5 minutes as done. The 5-minute delay rides out the pauses many washers take mid-cycle.
+
+**Alexa tip:** Alexa bleeps swear words in announcements, but an apostrophe in the middle of the word (`shi't`) gets it spoken normally. Use responsibly. 😄
+
+## Repo layout
 
 ```
-esphome/            ESPHome config for the button box (secrets via !secret)
-homeassistant/      helpers, automations and per-person notify scripts
-enclosure/          STL files for the box
+homeassistant/packages/   HA package: washer sensor, claim helpers, automations, notify scripts
+esphome/                  ESPHome config for the button box (coming soon; secrets via !secret)
+enclosure/                STL files for the box (coming soon)
 ```
 
 ## License
