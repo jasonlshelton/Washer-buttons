@@ -2,8 +2,6 @@
 
 A five-button box next to the washer that tells [Home Assistant](https://www.home-assistant.io/) **who** started the load, so only the people who pressed a button get pinged when it's done, each in their own way.
 
-> 🚧 Work in progress: the enclosure files are still being added.
-
 ## How it works
 
 1. A **power-monitoring smart plug** on the washer lets Home Assistant see when a cycle starts and ends.
@@ -21,7 +19,7 @@ A five-button box next to the washer that tells [Home Assistant](https://www.hom
 | 5× 30 mm 5 V LED arcade buttons with built-in microswitch | EG Starts style |
 | ULN2803 Darlington array | drives the 5 V button LEDs from the 3.3 V GPIO |
 | Power-monitoring smart plug | on the washer, e.g. a Shelly Plug |
-| 3D-printed enclosure | designed in SimpCAD X |
+| 3D-printed enclosure | see [Enclosure](#enclosure) |
 
 ### Wiring
 
@@ -68,12 +66,29 @@ Tune the "running" detection from a History graph of a real load: the package tr
 
 **Alexa tip:** Alexa bleeps swear words in announcements, but an apostrophe in the middle of the word (`shi't`) gets it spoken normally. Use responsibly. 😄
 
+## Enclosure
+
+3D-printable box with a 45° sloped front, designed in SimpCAD X and sized for a 256 mm bed (Bambu P1S). Files are in [`enclosure/`](enclosure/):
+
+| File | What it is |
+|---|---|
+| `enclosure.stl` | Main box: 240 × 72.5 × 72.5 mm, open bottom, five 28.5 mm button holes, labels engraved 1.5 mm deep |
+| `label-inlays.stl` | "Person 1"–"Person 5" text, 0.8 mm thick, to fill the engraved labels in a second color |
+| `enclosure-two-color.3mf` | Box and inlays together, ready for a two-color (AMS) print |
+| `bottom-plate.stl` | 3 mm base plate with four M3 clearance holes |
+
+Notes:
+- **Inserts:** the four corner posts have 4.2 mm holes for M3 heat-set inserts. The bottom plate screws into them.
+- **USB-C:** a slot and two mounting pillars on the back fit a small panel-mount USB-C breakout (M2 screws) for power.
+- **Print orientation:** print the box upright (open bottom on the bed). The 45° front prints without supports.
+- **Your own names:** the labels say Person 1–5. Swap them with your slicer's text tool, or skip the inlays and label the buttons however you like.
+
 ## Repo layout
 
 ```
 homeassistant/packages/   HA package: washer sensor, claim helpers, automations, notify scripts
 esphome/                  ESPHome config for the button box (secrets via !secret)
-enclosure/                STL files for the box (coming soon)
+enclosure/                STL and 3MF files for the box
 ```
 
 ## License
