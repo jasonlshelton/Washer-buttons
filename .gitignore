@@ -1,0 +1,4 @@
+# Never commit ESPHome / Home Assistant secrets
+secrets.yaml
+.esphome/
+__pycache__/
