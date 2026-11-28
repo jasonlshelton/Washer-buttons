@@ -2,7 +2,7 @@
 
 A five-button box next to the washer that tells [Home Assistant](https://www.home-assistant.io/) **who** started the load, so only the people who pressed a button get pinged when it's done, each in their own way.
 
-> 🚧 Work in progress: the ESPHome config, Home Assistant automations and enclosure files are being added.
+> 🚧 Work in progress: the enclosure files are still being added.
 
 ## How it works
 
@@ -23,7 +23,31 @@ A five-button box next to the washer that tells [Home Assistant](https://www.hom
 | Power-monitoring smart plug | on the washer, e.g. a Shelly Plug |
 | 3D-printed enclosure | designed in SimpCAD X |
 
-Wiring diagram and pin map: *coming soon*.
+### Wiring
+
+The FeatherS2's 3.3 V GPIO can't drive the buttons' 5 V LEDs directly, so a ULN2803 does the switching: GPIO high pulls that LED's negative leg to ground.
+
+| Person | Button input (to GND) | LED GPIO → ULN2803 input | ULN2803 output → LED− |
+|---|---|---|---|
+| 1 | GPIO5 | GPIO1 → 1B | 1C |
+| 2 | GPIO6 | GPIO3 → 2B | 2C |
+| 3 | GPIO12 | GPIO7 → 3B | 3C |
+| 4 | GPIO18 | GPIO10 → 4B | 4C |
+| 5 | GPIO17 | GPIO11 → 5B | 5C |
+
+- **Buttons:** one side of each switch to its GPIO, the other side to GND. ESPHome enables the internal pull-ups, so no resistors are needed.
+- **LEDs:** every LED+ to the Feather's **USB** (5 V) pin, and each LED− to its ULN2803 output. The EG Starts style 5 V buttons have their resistors built in.
+- **Ground:** the ULN2803's GND to the Feather's GND.
+
+## ESPHome setup
+
+The config is [`esphome/laundry-box.yaml`](esphome/laundry-box.yaml).
+
+1. Copy `esphome/secrets.example.yaml` to `secrets.yaml` next to it and fill in your WiFi and API key (`secrets.yaml` is git-ignored).
+2. Flash it from the ESPHome dashboard. The first time, use **Install → Plug into this computer**: hold **BOOT**, tap **RESET**, release **BOOT** to put the FeatherS2 in bootloader mode, then tap **RESET** after flashing. After that, use **Wirelessly**.
+3. In Home Assistant, adopt the device, then open **Settings → Devices & services → ESPHome**, click **Configure** on the laundry-box entry, and tick **Allow the device to perform Home Assistant actions**. Without that, the buttons can't toggle the claim helpers.
+
+If you renamed `person_1` to `person_5` in the HA package, rename the matching `input_boolean.washer_claim_*` entity IDs here too.
 
 ## Home Assistant setup
 
@@ -48,7 +72,7 @@ Tune the "running" detection from a History graph of a real load: the package tr
 
 ```
 homeassistant/packages/   HA package: washer sensor, claim helpers, automations, notify scripts
-esphome/                  ESPHome config for the button box (coming soon; secrets via !secret)
+esphome/                  ESPHome config for the button box (secrets via !secret)
 enclosure/                STL files for the box (coming soon)
 ```
 
