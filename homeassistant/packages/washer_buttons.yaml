@@ -1,6 +1,6 @@
 # =============================================================================
 # washer_buttons.yaml - Home Assistant package for the washer claim-button box
-#   Version: 1.0
+#   Version: 2.0
 #
 # Drop this file in config/packages/ and enable packages in configuration.yaml:
 #   homeassistant:
@@ -9,9 +9,20 @@
 # What it provides:
 #   - binary_sensor.washer_running  (from a power-monitoring plug on the washer)
 #   - input_boolean.washer_claim_person_1 .. person_5  (one per button)
+#   - sensor.washer_sticky_settings  (the ONE place to set who is "sticky" + colors)
+#   - input_boolean.washer_waiting  (a sticky person's laundry is done and sitting)
 #   - automation "Washer done": notify only the people who claimed the load
 #   - automation "Washer forgot to start": nag after 5 min, clear claims after 10
+#   - automations "Washer waiting light start/clear": blink a light until a sticky
+#     person releases their claim or a new load starts
+#   - automation "Washer idle release": clear every claim after 1 h of idle washer
 #   - script.washer_notify_person_N: how each person wants to be told
+#   - script.washer_waiting_light: the blinking light
+#
+# Sticky people: most people's claim clears when the load is done. A "sticky"
+# person's claim stays on until they press their button again, and a light blinks
+# in their color the whole time, for people who'd miss a one-time notification.
+# Set who is sticky (and their colors) in sensor.washer_sticky_settings below.
 #
 # Rename person_1..person_5 to suit your household. The automations find every
 # input_boolean.washer_claim_* automatically and call script.washer_notify_<suffix>,
@@ -21,17 +32,32 @@
 # Replace the example notify targets (phones, Alexa devices, light) with yours.
 # =============================================================================
 
-# --- Washer running: power above 5 W for 1 min = on; below for 5 min = off --------
-# Tune the threshold and delays from a History graph of a real load. Many washers
-# pause mid-cycle (soak, rebalance), which is what the 5 min delay_off rides out.
 template:
+  # --- Washer running: power above 5 W for 1 min = on; below for 1 min = off ------
+  # Tune from a History graph of a real load. Check the LOWEST power your washer
+  # draws mid-cycle (soak, rebalance): if it never drops below the threshold while
+  # running, a 1 min delay_off is plenty. If it does dip, raise delay_off.
   - binary_sensor:
       - name: Washer running
         unique_id: washer_running
         device_class: running
         state: "{{ states('sensor.washer_power') | float(0) > 5 }}"
         delay_on: "00:01:00"
-        delay_off: "00:05:00"
+        delay_off: "00:01:00"
+
+  # --- Sticky settings: the only thing to edit for sticky people -------------------
+  # people: claim suffixes whose claims stay on until released
+  # colors: blink hue per sticky person (0 = red, 120 = green, 240 = blue, 280 = purple)
+  # light:  the color light that blinks
+  - sensor:
+      - name: Washer sticky settings
+        unique_id: washer_sticky_settings
+        icon: mdi:washing-machine-alert
+        state: "{{ this.attributes.people | default([]) | count }}"
+        attributes:
+          people: "{{ ['person_1', 'person_2'] }}"
+          colors: "{{ {'person_1': 0, 'person_2': 280} }}"
+          light: "light.notification_light"
 
 # --- One claim per person (toggled by that person's button) ------------------------
 input_boolean:
@@ -50,12 +76,17 @@ input_boolean:
   washer_claim_person_5:
     name: Washer - Person 5
     icon: mdi:washing-machine
+  washer_waiting:
+    name: Washer - laundry waiting (sticky claim)
+    icon: mdi:washing-machine-alert
 
 automation:
-  # --- Washer done: tell whoever claimed it, then clear all claims ------------------
+  # --- Washer done: tell whoever claimed it; clear everyone except sticky people ----
   - id: washer_done
     alias: Washer done
     mode: single
+    variables:
+      sticky: "{{ state_attr('sensor.washer_sticky_settings', 'people') or [] }}"
     triggers:
       - trigger: state
         entity_id: binary_sensor.washer_running
@@ -69,8 +100,8 @@ automation:
              | selectattr('state', 'eq', 'on') | list | count > 0 }}
     actions:
       # Each person's script decides how (and with what words) they're told.
-      # script.turn_on starts each one without waiting, so a slow one (e.g. a
-      # light flash) doesn't delay everyone else.
+      # script.turn_on starts each one without waiting, so a slow one doesn't
+      # delay everyone else.
       - repeat:
           for_each: >
             {{ states.input_boolean
@@ -83,17 +114,42 @@ automation:
               target:
                 entity_id: "script.washer_notify_{{ repeat.item }}"
               continue_on_error: true
-      - action: input_boolean.turn_off
-        target:
-          entity_id: >
+      # A sticky person claimed this load: start the waiting light.
+      - if:
+          - condition: template
+            value_template: >
+              {{ sticky | select('in', states.input_boolean
+                   | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+                   | selectattr('state', 'eq', 'on')
+                   | map(attribute='object_id')
+                   | map('replace', 'washer_claim_', '') | list) | list | count > 0 }}
+        then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.washer_waiting
+      # Clear everyone else's claim.
+      - variables:
+          to_clear: >
             {{ states.input_boolean
                | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+               | rejectattr('object_id', 'in', sticky | map('regex_replace', '^', 'washer_claim_') | list)
                | map(attribute='entity_id') | list }}
+      - if:
+          - condition: template
+            value_template: "{{ to_clear | count > 0 }}"
+        then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: "{{ to_clear }}"
 
   # --- Forgot to start: someone claimed but the washer never drew power ------------
+  # Sticky people get the reminder but their claim isn't auto-cleared here
+  # (Washer idle release clears it after an hour instead).
   - id: washer_forgot
     alias: Washer forgot to start
     mode: restart
+    variables:
+      sticky: "{{ state_attr('sensor.washer_sticky_settings', 'people') or [] }}"
     triggers:
       - trigger: state
         entity_id:
@@ -137,18 +193,153 @@ automation:
               - condition: template
                 value_template: "{{ not wait.completed }}"
             then:
-              - action: input_boolean.turn_off
-                target:
-                  entity_id: >
+              - variables:
+                  to_clear: >
                     {{ states.input_boolean
                        | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+                       | rejectattr('object_id', 'in', sticky | map('regex_replace', '^', 'washer_claim_') | list)
                        | map(attribute='entity_id') | list }}
+              - if:
+                  - condition: template
+                    value_template: "{{ to_clear | count > 0 }}"
+                then:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ to_clear }}"
 
-# --- Per-person notify scripts ------------------------------------------------------
-# Each takes an optional `message`. When it's empty (the normal "done" case) the
-# script uses its own default wording, so everyone can get their own message.
+  # --- Waiting light: start it (and resume it after an HA restart) -----------------
+  - id: washer_waiting_start
+    alias: Washer waiting light start
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.washer_waiting
+        to: "on"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.washer_waiting
+        state: "on"
+    actions:
+      - action: script.turn_on
+        target:
+          entity_id: script.washer_waiting_light
+
+  # --- Waiting light: stop on a new load, or once no sticky claim is left -----------
+  - id: washer_waiting_clear
+    alias: Washer waiting clear
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.washer_running
+        to: "on"
+      - trigger: state
+        entity_id:
+          - input_boolean.washer_claim_person_1
+          - input_boolean.washer_claim_person_2
+          - input_boolean.washer_claim_person_3
+          - input_boolean.washer_claim_person_4
+          - input_boolean.washer_claim_person_5
+        to: "off"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.washer_waiting
+        state: "on"
+      - condition: template
+        value_template: >
+          {% set sticky = state_attr('sensor.washer_sticky_settings', 'people') or [] %}
+          {{ is_state('binary_sensor.washer_running', 'on')
+             or sticky | map('regex_replace', '^', 'input_boolean.washer_claim_')
+                         | select('is_state', 'on') | list | count == 0 }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.washer_waiting
+
+  # --- Idle release: nobody touched the washer for an hour, so clear every claim ----
+  # (The 1 h timers restart if HA restarts.)
+  - id: washer_idle_release
+    alias: Washer idle release
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.washer_running
+        to: "off"
+        for: "01:00:00"
+      - trigger: state
+        entity_id:
+          - input_boolean.washer_claim_person_1
+          - input_boolean.washer_claim_person_2
+          - input_boolean.washer_claim_person_3
+          - input_boolean.washer_claim_person_4
+          - input_boolean.washer_claim_person_5
+        to: "on"
+        for: "01:00:00"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.washer_running
+        state: "off"
+        for: "01:00:00"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: >
+            {{ states.input_boolean
+               | selectattr('entity_id', 'search', '^input_boolean.washer_claim_')
+               | map(attribute='entity_id') | list }}
+
 script:
-  # Example: phone notification only (HA companion app)
+  # --- Waiting light: blink while a sticky person's load is waiting ------------------
+  # Each blink uses the color of a sticky person who still has a claim; with more
+  # than one, it cycles through their colors. Restores the light afterwards.
+  # 3 s on / 3 s off: cloud-controlled lights (e.g. an Echo Glow through Alexa)
+  # can't keep up with faster blinking, and fast loops for hours can get throttled.
+  washer_waiting_light:
+    alias: Washer waiting light
+    mode: single
+    variables:
+      light: "{{ state_attr('sensor.washer_sticky_settings', 'light') }}"
+    sequence:
+      - action: scene.create
+        data:
+          scene_id: washer_waiting_before
+          snapshot_entities:
+            - "{{ light }}"
+      - repeat:
+          while:
+            - condition: state
+              entity_id: input_boolean.washer_waiting
+              state: "on"
+          sequence:
+            - variables:
+                hues: >
+                  {% set colors = state_attr('sensor.washer_sticky_settings', 'colors') or {} %}
+                  {% set sticky = state_attr('sensor.washer_sticky_settings', 'people') or [] %}
+                  {% set ns = namespace(h=[]) %}
+                  {% for p in sticky if is_state('input_boolean.washer_claim_' ~ p, 'on') %}
+                    {% set ns.h = ns.h + [colors.get(p, 280)] %}
+                  {% endfor %}
+                  {{ ns.h if ns.h else [280] }}
+                hue: "{{ hues[(repeat.index - 1) % (hues | count)] }}"
+            - action: light.turn_on
+              target:
+                entity_id: "{{ light }}"
+              data:
+                hs_color: ["{{ hue | int }}", 100]
+                brightness: 255
+            - delay: "00:00:03"
+            - action: light.turn_off
+              target:
+                entity_id: "{{ light }}"
+            - delay: "00:00:03"
+      - action: scene.turn_on
+        target:
+          entity_id: scene.washer_waiting_before
+
+  # --- Per-person notify scripts ------------------------------------------------------
+  # Each takes an optional `message`. When it's empty (the normal "done" case) the
+  # script uses its own default wording, so everyone can get their own message.
+  # Sticky people also get the waiting light, so their script can stay simple.
+
+  # Example (sticky, red): phone notification only (HA companion app)
   washer_notify_person_1:
     alias: Washer notify - Person 1
     mode: queued
@@ -161,36 +352,20 @@ script:
           title: Laundry
           message: "{{ message | default('The washer is done.', true) }}"
 
-  # Example: flash a color bulb purple for ~10 s, then put it back how it was
+  # Example (sticky, purple): Alexa announcement; the waiting light does the rest
   washer_notify_person_2:
     alias: Washer notify - Person 2
     mode: queued
     fields:
       message:
-        description: Ignored; this person gets a light flash
+        description: Message text (optional)
     sequence:
-      - action: scene.create
-        data:
-          scene_id: washer_light_before_flash
-          snapshot_entities:
-            - light.notification_light  # <- any color-capable light
-      - repeat:
-          count: 5
-          sequence:
-            - action: light.turn_on
-              target:
-                entity_id: light.notification_light
-              data:
-                hs_color: [280, 100]  # purple; hue 0-360
-                brightness: 255
-            - delay: "00:00:01"
-            - action: light.turn_off
-              target:
-                entity_id: light.notification_light
-            - delay: "00:00:01"
-      - action: scene.turn_on
+      - action: notify.send_message
+        continue_on_error: true
         target:
-          entity_id: scene.washer_light_before_flash
+          entity_id: notify.person_2_echo_announce  # <- Alexa Devices announce entity
+        data:
+          message: "{{ message | default('Person 2, the washer is done.', true) }}"
 
   # Example: high-priority phone push plus an Alexa announcement
   washer_notify_person_3:

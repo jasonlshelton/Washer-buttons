@@ -7,9 +7,22 @@ A five-button box next to the washer that tells [Home Assistant](https://www.hom
 1. A **power-monitoring smart plug** on the washer lets Home Assistant see when a cycle starts and ends.
 2. Next to the washer is a box with **5 light-up arcade buttons**, one per person in the house.
 3. Start your load and press your button; it lights up. Press it again to un-claim. Several people can claim the same load.
-4. When the washer finishes, **only the people whose buttons are lit get notified**, each through their own notification script (phone notification, an Alexa announcement in their room, a light that flashes a color, or any mix).
-5. **Forgot to start the washer?** If you press your button and the washer doesn't start within about 5 minutes, you get a reminder. About 5 minutes after that, your claim clears.
+4. When the washer finishes, **only the people whose buttons are lit get notified**, each through their own notification script (phone notification, an Alexa announcement in their room, or both).
+5. **Forgot to start the washer?** If you press your button and the washer doesn't start within about 5 minutes, you get a reminder. About 5 minutes after that, your claim clears (sticky claims stay until the idle release, below).
 6. No button pressed means no notification.
+
+### Sticky claims (for people who'd miss a one-time ping)
+
+Some people need more than one notification. Mark them **sticky** and:
+
+- Their claim **stays on after the load finishes**, until they press their button again.
+- While their laundry sits there, a color light **blinks in their color** (3 s on, 3 s off). If two sticky people are waiting, it alternates between their colors.
+- The blinking stops when they **press their button**, or when **anyone starts a new load** (their claim stays on, so they're notified again when that load finishes).
+- It picks up again if Home Assistant restarts.
+
+### Idle release
+
+If the washer sits idle for **an hour**, every claim is released and any blinking stops, because people forget.
 
 ## Hardware
 
@@ -58,11 +71,19 @@ Everything on the HA side is one package: [`homeassistant/packages/washer_button
      packages: !include_dir_named packages
    ```
 3. Copy `washer_buttons.yaml` into `config/packages/`.
-4. Edit the five `washer_notify_person_N` scripts at the bottom: point them at your phones' `notify.mobile_app_*` services, your Alexa announce entities, or a light. They're examples of the different styles: phone only, a light that flashes a color, phone plus Alexa, and so on.
-5. Rename `person_1` to `person_5` to suit your household if you like. The automations find every `input_boolean.washer_claim_*` on their own and call the `script.washer_notify_*` with the same suffix, so just keep each helper and its script's suffix matched. The trigger list in **Washer forgot to start** and the ESPHome config need the new names too.
-6. Restart Home Assistant (packages aren't reloaded by the YAML reload buttons).
+4. Edit the five `washer_notify_person_N` scripts at the bottom: point them at your phones' `notify.mobile_app_*` services or your Alexa announce entities. They're examples of different styles: phone only, Alexa only, phone plus Alexa, and so on.
+5. Set up sticky people in **`sensor.washer_sticky_settings`** near the top of the package. It's the only place to change:
+   ```yaml
+   people: "{{ ['person_1', 'person_2'] }}"           # whose claims are sticky ([] for nobody)
+   colors: "{{ {'person_1': 0, 'person_2': 280} }}"   # blink hue each: 0 red, 120 green, 240 blue, 280 purple
+   light: "light.notification_light"                  # the color light that blinks
+   ```
+6. Rename `person_1` to `person_5` to suit your household if you like. The automations find every `input_boolean.washer_claim_*` on their own and call the `script.washer_notify_*` with the same suffix, so just keep each helper and its script's suffix matched. The trigger lists in **Washer forgot to start**, **Washer waiting clear** and **Washer idle release**, the sticky settings, and the ESPHome config need the new names too.
+7. Restart Home Assistant (packages aren't reloaded by the YAML reload buttons).
 
-Tune the "running" detection from a History graph of a real load: the package treats more than 5 W for 1 minute as started, and under 5 W for 5 minutes as done. The 5-minute delay rides out the pauses many washers take mid-cycle.
+Tune the "running" detection from a History graph of a real load: the package treats more than 5 W for 1 minute as started, and under 5 W for 1 minute as done. Check the **lowest** power your washer draws mid-cycle (soak, rebalance). If it never drops below 5 W while running (ours bottoms out around 7 W), 1 minute is plenty. If it does dip, raise `delay_off`.
+
+**Cloud lights:** if the blinking light is cloud-controlled (an Echo Glow through Alexa, for example), keep the 3-second cadence. Faster blinking can't keep up through the cloud, and a fast loop running for an hour can get throttled.
 
 **Alexa tip:** Alexa bleeps swear words in announcements, but an apostrophe in the middle of the word (`shi't`) gets it spoken normally. Use responsibly. 😄
 
@@ -86,7 +107,7 @@ Notes:
 ## Repo layout
 
 ```
-homeassistant/packages/   HA package: washer sensor, claim helpers, automations, notify scripts
+homeassistant/packages/   HA package: washer sensor, claim helpers, sticky settings, automations, scripts
 esphome/                  ESPHome config for the button box (secrets via !secret)
 enclosure/                STL and 3MF files for the box
 ```
